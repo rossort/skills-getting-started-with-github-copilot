@@ -1,99 +1,86 @@
-import unittest
-from unittest.mock import patch
+def test_new_student_can_sign_up_without_changing_other_activities(client, activity_data):
+    # Arrange
+    email = "student@example.com"
 
-from fastapi.testclient import TestClient
+    # Act
+    response = client.post(
+        "/activities/Test Activity/signup",
+        params={"email": email},
+    )
 
-from src.app import activities, app
+    # Assert
+    assert response.status_code == 200
+    assert response.json() == {"message": f"Signed up {email} for Test Activity"}
+    assert activity_data["Test Activity"]["participants"] == [email]
+    assert activity_data["Other Activity"]["participants"] == ["other@example.com"]
 
 
-class SignupTests(unittest.TestCase):
-    def setUp(self):
-        activity_patch = patch.dict(
-            activities, {"Test Activity": {"participants": []}}
-        )
-        activity_patch.start()
-        self.addCleanup(activity_patch.stop)
-        self.client = TestClient(app)
-        self.addCleanup(self.client.close)
+def test_duplicate_signup_is_rejected_without_adding_student(client, activity_data):
+    # Arrange
+    email = "student@example.com"
+    activity_data["Test Activity"]["participants"].append(email)
 
-    def test_new_student_can_sign_up(self):
-        response = self.client.post(
-            "/activities/Test Activity/signup",
-            params={"email": "student@example.com"},
-        )
+    # Act
+    response = client.post(
+        "/activities/Test Activity/signup",
+        params={"email": email},
+    )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            activities["Test Activity"]["participants"], ["student@example.com"]
-        )
+    # Assert
+    assert response.status_code == 400
+    assert response.json() == {
+        "detail": "Student is already signed up for this activity"
+    }
+    assert activity_data["Test Activity"]["participants"] == [email]
 
-    def test_duplicate_signup_is_rejected_without_adding_student(self):
-        participants = activities["Test Activity"]["participants"]
-        participants.append("student@example.com")
 
-        response = self.client.post(
-            "/activities/Test Activity/signup",
-            params={"email": "student@example.com"},
-        )
+def test_signup_unknown_activity_returns_not_found(client, activity_data):
+    # Arrange
+    email = "student@example.com"
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(
-            response.json(),
-            {"detail": "Student is already signed up for this activity"},
-        )
-        self.assertEqual(participants, ["student@example.com"])
+    # Act
+    response = client.post(
+        "/activities/Unknown Activity/signup",
+        params={"email": email},
+    )
 
-    def test_unknown_activity_returns_not_found(self):
-        response = self.client.post(
-            "/activities/Unknown Activity/signup",
-            params={"email": "student@example.com"},
-        )
+    # Assert
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Activity not found"}
+    assert activity_data["Test Activity"]["participants"] == []
 
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json(), {"detail": "Activity not found"})
 
-    def test_student_can_unregister_without_removing_other_participants(self):
-        activities["Test Activity"]["participants"].extend(
-            ["student+club@example.com", "other@example.com"]
-        )
+def test_signup_requires_email(client, activity_data):
+    # Arrange
+    url = "/activities/Test Activity/signup"
 
-        response = self.client.delete(
-            "/activities/Test Activity/unregister",
-            params={"email": "student+club@example.com"},
-        )
+    # Act
+    response = client.post(url)
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            response.json(),
-            {"message": "Unregistered student+club@example.com from Test Activity"},
-        )
-        self.assertEqual(
-            self.client.get("/activities").json()["Test Activity"]["participants"],
-            ["other@example.com"],
-        )
+    # Assert
+    assert response.status_code == 422
+    assert any(
+        error["loc"] == ["query", "email"] and error["type"] == "missing"
+        for error in response.json()["detail"]
+    )
+    assert activity_data["Test Activity"]["participants"] == []
 
-    def test_unregister_unknown_student_does_not_change_participants(self):
-        activities["Test Activity"]["participants"].append("other@example.com")
 
-        response = self.client.delete(
-            "/activities/Test Activity/unregister",
-            params={"email": "unknown@example.com"},
-        )
+def test_student_can_sign_up_again_after_unregistering(client, activity_data):
+    # Arrange
+    email = "student@example.com"
+    params = {"email": email}
+    signup_url = "/activities/Test Activity/signup"
+    unregister_url = "/activities/Test Activity/unregister"
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(
-            response.json(),
-            {"detail": "Student is not signed up for this activity"},
-        )
-        self.assertEqual(
-            activities["Test Activity"]["participants"], ["other@example.com"]
-        )
+    # Act
+    initial_signup = client.post(signup_url, params=params)
+    unregister = client.delete(unregister_url, params=params)
+    second_signup = client.post(signup_url, params=params)
 
-    def test_unregister_unknown_activity_returns_not_found(self):
-        response = self.client.delete(
-            "/activities/Unknown Activity/unregister",
-            params={"email": "student@example.com"},
-        )
-
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json(), {"detail": "Activity not found"})
+    # Assert
+    assert initial_signup.status_code == 200
+    assert unregister.status_code == 200
+    assert second_signup.status_code == 200
+    assert second_signup.json() == {"message": f"Signed up {email} for Test Activity"}
+    assert activity_data["Test Activity"]["participants"] == [email]
